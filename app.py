@@ -19,6 +19,8 @@ import ctranslate2
 import gradio as gr
 import mediapipe as mp
 import numpy as np
+from pathlib import Path
+
 from faster_whisper import WhisperModel
 from mediapipe.tasks import python as mpt
 from mediapipe.tasks.python import vision
@@ -37,7 +39,7 @@ try:
 except ImportError:
     print("Google Colab not detected. Make sure ROOT points to a writable folder.")
 
-ROOT = "/content/drive/MyDrive/SpeakUpAI"
+ROOT = Path(__file__).resolve().parent
 DIRS = {
     name: os.path.join(ROOT, name)
     for name in ["recordings", "reports", "transcripts", "session_history"]
