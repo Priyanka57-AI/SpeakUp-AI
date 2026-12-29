@@ -122,9 +122,14 @@ if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
 # 2. WHISPER MODEL + WAV COMPATIBILITY FIX (Cells 3, 3b, 3c)
 # ============================================================
 
+GPU = ctranslate2.get_cuda_device_count() > 0
 
-whisper = WhisperModel("base", device="cpu", compute_type="int8")
-GPU = False  # libcublas is missing, so Whisper runs on CPU
+# CPU uses base/int8 for lower memory usage. GPU uses small/float16.
+whisper = WhisperModel(
+    "small" if GPU else "base",
+    device="cuda" if GPU else "cpu",
+    compute_type="float16" if GPU else "int8",
+)
 
 # Keep the original Faster-Whisper method.
 # Do NOT overwrite WhisperModel.transcribe: doing so and then calling
@@ -850,9 +855,12 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
 if __name__ == "__main__":
     print("SpeakUp AI starting...")
     print("Whisper device:", "GPU" if GPU else "CPU")
-    print("Drive storage:", ROOT)
-    app.queue().launch(
-        share=True,
-        inline=False,
-        allowed_paths=[ROOT],
+
+    PORT = int(os.environ.get("PORT", 10000))
+
+    app.queue(default_concurrency_limit=1).launch(
+        server_name="0.0.0.0",
+        server_port=PORT,
+        share=False,
+        show_error=True
     )
