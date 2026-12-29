@@ -108,7 +108,7 @@ if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
 # ============================================================
 
 
-whisper = WhisperModel("base", device="cpu", compute_type="int8")
+whisper = WhisperModel("tiny.en", device="cpu", compute_type="int8")
 GPU = False  # libcublas is missing, so Whisper runs on CPU
 
 # Keep the original Faster-Whisper method.
@@ -202,6 +202,9 @@ def speech(video, seconds):
         wav_path,
         language="en",
         word_timestamps=True,
+        beam_size=1,
+        vad_filter=True,
+        condition_on_previous_text=False,
         initial_prompt="Um, uh, so, like, you know, actually..."
     )
     segments = list(segments)
@@ -467,6 +470,15 @@ window.addEventListener('load',()=>document.body.classList.add('dark'));
 window.su={
  rot:0,topic:-1,busy:false,
  $:id=>document.getElementById(id),
+ go(n){
+  if(this.rec?.state==='recording')return this.say('Stop the recording first.');
+  if(n>1&&this.topic<0){this.$('topic').textContent='Spin the wheel first.';return;}
+  if(n===3&&!document.querySelector('#upload a'))return this.say('Record and save first.');
+  if(n!==2)this.off();
+  if(n===2)this.$('topic2').textContent=this.$('topic').textContent;
+  document.body.dataset.step=n;
+  window.scrollTo(0,0);
+ },
  say(m){this.$('msg').textContent=m},
  spin(){
   if(this.rec?.state==='recording'||this.busy)return;
@@ -599,9 +611,16 @@ STUDIO = f"""
   <div id="wheel" style="background:conic-gradient({wheel_gradient})">{labels}</div>
   <button id="spin" onclick="su.spin()">Spin the wheel</button>
   <h3 id="topic">Your topic appears here</h3>
+  <button onclick="su.go(2)">Next: record →</button>
  </div>
+</div>
+"""
+
+RECORDER = """
+<div class="su">
  <div class="card">
-  <h4>2. Record your answer</h4>
+  <h4>2. Record and save</h4>
+  <h3 id="topic2"></h3>
   <video id="live" muted playsinline></video>
   <div>Microphone <meter id="mic" min="0" max="1" value="0"></meter></div>
   <div><select id="mins"><option value="3">3 minutes</option><option value="5">5 minutes</option></select>
@@ -619,6 +638,8 @@ CSS = """
 body,.gradio-container{background:#0d1117!important}
 .head{padding:24px;border-radius:20px;background:linear-gradient(120deg,#4c1d95,#0e7490);color:#fff}
 .head h1{margin:0;color:#fff}
+body[data-step="2"] .p1,body[data-step="3"] .p1{display:none!important}
+body:not([data-step="2"]) .p2,body:not([data-step="3"]) .p3{display:none!important}
 .su{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;text-align:center;color:#e8ecff}
 .su .card,.res .card{background:#161b26;border:1px solid #2a3245;border-radius:18px;padding:18px}
 .su #wheel{width:240px;height:240px;margin:auto;border-radius:50%;position:relative;transition:transform 3s cubic-bezier(.15,.8,.2,1)}
@@ -815,20 +836,25 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
     take_state = gr.State()
 
     with gr.Tab("Practice"):
-        gr.HTML(STUDIO)
+        gr.HTML(STUDIO, elem_classes="p1")
+        gr.HTML(RECORDER, elem_classes="p2")
         upload = gr.File(
             label="Recording transfer (fills in automatically)",
             elem_id="upload",
+            elem_classes="p2",
             file_types=[".webm", ".mp4", ".mov"],
             type="filepath",
         )
-        status = gr.Markdown()
-        player = gr.Video(label="Saved recording (play or download)", interactive=False)
-        retake = gr.Button("Retake recording")
-        go = gr.Button("Analyse my speech", variant="primary")
-        report_output = gr.HTML()
-        transcript_output = gr.Textbox(label="Transcript", lines=8)
-        pdf_output = gr.File(label="PDF report")
+        status = gr.Markdown(elem_classes="p2")
+        player = gr.Video(label="Saved recording (play or download)", interactive=False, elem_classes="p2")
+        retake = gr.Button("Retake recording", elem_classes="p2")
+        to_analysis = gr.Button("Next: analysis →", variant="primary", elem_classes="p2")
+        to_topic = gr.Button("← Back to topic", elem_classes="p2")
+        to_record = gr.Button("← Back to recording", elem_classes="p3")
+        go = gr.Button("Analyse my speech", variant="primary", elem_classes="p3")
+        report_output = gr.HTML(elem_classes="p3")
+        transcript_output = gr.Textbox(label="Transcript", lines=8, elem_classes="p3")
+        pdf_output = gr.File(label="PDF report", elem_classes="p3")
 
     with gr.Tab("Dashboard and history"):
         stats = gr.Markdown()
@@ -836,6 +862,9 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
             headers=["Date", "Topic", "Minutes", "Overall", *TIPS.keys(), "Video"],
             interactive=False,
         )
+
+    for button, page in [(to_analysis, 3), (to_topic, 1), (to_record, 2)]:
+        button.click(None, None, None, js=f"() => {{ su.go({page}) }}")
 
     upload.upload(save, upload, [take_state, player, status])
 
