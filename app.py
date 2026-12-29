@@ -11,6 +11,7 @@ import shutil
 import statistics
 import datetime
 import subprocess
+import tempfile
 import urllib.request
 from collections import Counter
 
@@ -19,8 +20,6 @@ import ctranslate2
 import gradio as gr
 import mediapipe as mp
 import numpy as np
-from pathlib import Path
-
 from faster_whisper import WhisperModel
 from mediapipe.tasks import python as mpt
 from mediapipe.tasks.python import vision
@@ -32,14 +31,8 @@ from reportlab.lib.styles import getSampleStyleSheet
 # 1. GOOGLE DRIVE STORAGE (Cell 2)
 # ============================================================
 
-# In Google Colab, mount Drive before launching this app.
-try:
-    from google.colab import drive
-    drive.mount("/content/drive")
-except ImportError:
-    print("Google Colab not detected. Make sure ROOT points to a writable folder.")
-
-ROOT = Path(__file__).resolve().parent
+# Files are stored next to app.py.
+ROOT = os.path.dirname(os.path.abspath(__file__))
 DIRS = {
     name: os.path.join(ROOT, name)
     for name in ["recordings", "reports", "transcripts", "session_history"]
@@ -92,11 +85,11 @@ def verify(path):
 
 
 def store(src, name):
-    """Convert browser WebM/MP4 to MP4 and save it in Google Drive."""
+    """Convert browser WebM/MP4 to MP4 and save it in the app folder."""
     if not src or not os.path.isfile(src):
         raise RuntimeError("The browser recording was not received by Python.")
 
-    local = f"/content/{name}_converted.mp4"
+    local = os.path.join(tempfile.gettempdir(), f"{name}_converted.mp4")
 
     run([
         "ffmpeg", "-y", "-i", src,
@@ -124,14 +117,9 @@ if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
 # 2. WHISPER MODEL + WAV COMPATIBILITY FIX (Cells 3, 3b, 3c)
 # ============================================================
 
-GPU = ctranslate2.get_cuda_device_count() > 0
 
-# CPU uses base/int8 for lower memory usage. GPU uses small/float16.
-whisper = WhisperModel(
-    "small" if GPU else "base",
-    device="cuda" if GPU else "cpu",
-    compute_type="float16" if GPU else "int8",
-)
+whisper = WhisperModel("base", device="cpu", compute_type="int8")
+GPU = False  # libcublas is missing, so Whisper runs on CPU
 
 # Keep the original Faster-Whisper method.
 # Do NOT overwrite WhisperModel.transcribe: doing so and then calling
@@ -211,7 +199,7 @@ def clamp(value):
 
 
 def speech(video, seconds):
-    wav_path = "/content/speakup_audio.wav"
+    wav_path = os.path.join(tempfile.gettempdir(), "speakup_audio.wav")
 
     # Extract audio in the exact format expected by transcribe_wav.
     run([
@@ -575,7 +563,7 @@ window.su={
     dataTransfer.items.add(new File([blob],name,{type}));
     input.files=dataTransfer.files;
     input.dispatchEvent(new Event('change',{bubbles:true}));
-    this.say('Sending recording to Python. Wait for “Saved to Drive” before closing this tab.');
+    this.say('Sending recording to Python. Wait for “Recording saved” before closing this tab.');
    }catch(e){
     this.say('Automatic transfer failed. Download the browser backup and upload it in the transfer box below.');
    }
@@ -714,7 +702,7 @@ def save(path):
         return (
             take,
             video,
-            f"✅ Saved to Drive: `{video}` "
+            f"✅ Recording saved: `{video}` "
             f"({os.path.getsize(video)//1024} KB, {seconds:.0f} s, audio and video verified)"
         )
     except Exception as error:
@@ -857,12 +845,10 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
 if __name__ == "__main__":
     print("SpeakUp AI starting...")
     print("Whisper device:", "GPU" if GPU else "CPU")
-
-    PORT = int(os.environ.get("PORT", 10000))
-
+    print("Storage:", ROOT)
     app.queue(default_concurrency_limit=1).launch(
         server_name="0.0.0.0",
-        server_port=PORT,
-        share=False,
-        show_error=True
+        server_port=int(os.environ.get("PORT", 10000)),
+        show_error=True,
+        allowed_paths=[ROOT],
     )
