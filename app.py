@@ -85,25 +85,15 @@ def verify(path):
 
 
 def store(src, name):
-    """Convert browser WebM/MP4 to MP4 and save it in the app folder."""
+    """Save the browser recording without re-encoding, which is slow on small servers."""
     if not src or not os.path.isfile(src):
         raise RuntimeError("The browser recording was not received by Python.")
 
-    local = os.path.join(tempfile.gettempdir(), f"{name}_converted.mp4")
+    extension = os.path.splitext(src)[1].lower() or ".webm"
+    destination = os.path.join(DIRS["recordings"], f"{name}{extension}")
 
-    run([
-        "ffmpeg", "-y", "-i", src,
-        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        "-c:v", "libx264", "-preset", "ultrafast",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-movflags", "+faststart",
-        local
-    ])
-
-    verify(local)
-    destination = os.path.join(DIRS["recordings"], f"{name}.mp4")
-    shutil.copy2(local, destination)
+    # Stream copy: rewrites only the container, which also adds the missing duration.
+    run(["ffmpeg", "-y", "-i", src, "-c", "copy", destination])
     details = verify(destination)
     return destination, details["duration"]
 
@@ -473,6 +463,7 @@ Visual: visibility 60%, framing 25%, steadiness 15%. Confidence, emotion and eye
 
 JS = """<script>
 const T=__T__, C=Object.keys(T), FLAT=Object.values(T).flat();
+window.addEventListener('load',()=>document.body.classList.add('dark'));
 window.su={
  rot:0,topic:-1,busy:false,
  $:id=>document.getElementById(id),
@@ -496,7 +487,7 @@ window.su={
   try{
    if(!window.MediaRecorder)throw new Error('This browser cannot record. Use Chrome or Edge.');
    this.off();
-   this.stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480},audio:true});
+   this.stream=await navigator.mediaDevices.getUserMedia({video:{width:480,height:360,frameRate:15},audio:true});
    const v=this.$('live');
    v.srcObject=this.stream;
    await v.play();
@@ -538,7 +529,7 @@ window.su={
   const chunks=[];
   const mins=+this.$('mins').value;
   const topic=this.topic;
-  this.rec=new MediaRecorder(this.stream,{mimeType:type,videoBitsPerSecond:1000000});
+  this.rec=new MediaRecorder(this.stream,{mimeType:type,videoBitsPerSecond:400000});
   this.rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
   this.rec.onerror=()=>this.say('Recording was interrupted.');
   this.stream.getTracks().forEach(t=>t.onended=()=>this.stop());
@@ -602,39 +593,83 @@ labels = "".join(
 
 STUDIO = f"""
 <div class="su">
- <div class="pointer">▼</div>
- <div id="wheel" style="background:conic-gradient({wheel_gradient})">{labels}</div>
- <button id="spin" onclick="su.spin()">Spin the wheel</button>
- <h3 id="topic">Your topic appears here</h3>
- <video id="live" muted playsinline></video>
- <div>Microphone <meter id="mic" min="0" max="1" value="0"></meter></div>
- <div>
-  <select id="mins">
-   <option value="3">3 minutes</option>
-   <option value="5">5 minutes</option>
-  </select>
-  <b id="clock">--:--</b>
-  <span id="dot" hidden>● Recording</span>
+ <div class="card">
+  <h4>1. Pick a topic</h4>
+  <div class="pointer">▼</div>
+  <div id="wheel" style="background:conic-gradient({wheel_gradient})">{labels}</div>
+  <button id="spin" onclick="su.spin()">Spin the wheel</button>
+  <h3 id="topic">Your topic appears here</h3>
  </div>
- <button onclick="su.camera()">Turn on camera</button>
- <button onclick="su.start()">Start recording</button>
- <button onclick="su.stop()">Stop recording</button>
- <p id="msg" role="status"></p>
- <a id="dl" hidden>Download browser backup</a>
+ <div class="card">
+  <h4>2. Record your answer</h4>
+  <video id="live" muted playsinline></video>
+  <div>Microphone <meter id="mic" min="0" max="1" value="0"></meter></div>
+  <div><select id="mins"><option value="3">3 minutes</option><option value="5">5 minutes</option></select>
+  <b id="clock">--:--</b> <span id="dot" hidden>● Recording</span></div>
+  <button onclick="su.camera()">Turn on camera</button>
+  <button class="rec" onclick="su.start()">Start recording</button>
+  <button onclick="su.stop()">Stop</button>
+  <p id="msg" role="status"></p><a id="dl" hidden>Download browser backup</a>
+ </div>
 </div>
 """
 
 CSS = """
-.gradio-container{background:#0b1230!important;font-family:Sora,sans-serif;color:#e8ecff}
-.su{text-align:center;color:#e8ecff}
-.su #wheel{width:260px;height:260px;margin:auto;border-radius:50%;position:relative;transition:transform 3s cubic-bezier(.15,.8,.2,1)}
+.gradio-container{max-width:1100px!important;margin:auto;font-family:Sora,sans-serif}
+body,.gradio-container{background:#0d1117!important}
+.head{padding:24px;border-radius:20px;background:linear-gradient(120deg,#4c1d95,#0e7490);color:#fff}
+.head h1{margin:0;color:#fff}
+.su{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;text-align:center;color:#e8ecff}
+.su .card,.res .card{background:#161b26;border:1px solid #2a3245;border-radius:18px;padding:18px}
+.su #wheel{width:240px;height:240px;margin:auto;border-radius:50%;position:relative;transition:transform 3s cubic-bezier(.15,.8,.2,1)}
 .su #wheel span{position:absolute;left:50%;top:50%;transform-origin:0 0;font-size:11px;color:#fff}
 .su .pointer{color:#22d3ee}
-.su button,.su select{background:#7c3aed;color:#fff;border:0;border-radius:8px;padding:10px 16px;margin:5px}
-.su video{width:100%;max-width:640px;border-radius:14px;background:#000;transform:scaleX(-1)}
-#dot{color:#ff5c7a}
-#clock{font-size:2rem;color:#22d3ee}
+.su button,.su select{background:#6d28d9;color:#fff;border:0;border-radius:999px;padding:10px 18px;margin:5px;cursor:pointer}
+.su button.rec{background:#e11d48}
+.su video{width:100%;border-radius:14px;background:#000;transform:scaleX(-1)}
+#dot{color:#fb7185}#clock{font-size:2rem;color:#22d3ee}
+.res{color:#e8ecff;text-align:center}
+.res .hero b{font-size:4rem;color:#22d3ee}
+.res .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;text-align:left}
+.res .card strong{font-size:2rem}
+.res .bar{height:8px;background:#2a3245;border-radius:8px}.res .bar i{display:block;height:8px;border-radius:8px}
 """
+
+
+def coach(scores, s, v):
+    """One entry per skill, weakest first: what was measured, what to do, and a drill."""
+    wpm, fill = s["Words per minute"], s["Filler breakdown"]
+    words = ", ".join(s["Most repeated words"]) or "none"
+    seen = {
+        "Fluency": f"{s['Long pauses (over 2 s)']} long pauses and {s['Back-to-back repeats']} repeated words in a row.",
+        "Speaking pace": f"{wpm} words per minute. The target is 120 to 160.",
+        "Vocabulary": f"Diversity {s['Vocabulary diversity (50-word window)']}. Words you repeated most: {words}.",
+        "Filler words": f"{s['Filler words']} fillers" + (f", mostly “{max(fill, key=fill.get)}”." if fill else "."),
+        "Visual presentation": f"Face visible {v['Face visible (%)']}%, well framed {v['Well framed (% of visible)']}%. "
+                               f"Height: {v['Head height in frame']}. Distance: {v['Distance']}.",
+    }
+    advice = {key: tip[0] for key, tip in TIPS.items()}
+    if wpm > 160:
+        advice["Speaking pace"] = "Slow down. Take one breath at the end of each main point."
+    elif wpm < 120:
+        advice["Speaking pace"] = "Speed up a little. Plan your next point while finishing this one."
+    return [(k, x, seen[k], advice[k] if x < 75 else "This is a strength. Keep doing it.",
+             TIPS[k][1] if x < 75 else "")
+            for k, x in sorted(scores.items(), key=lambda item: item[1])]
+
+
+def cards(overall, items, take, spoken):
+    out = (f'<div class="res"><div class="hero"><b>{overall}</b> out of 100</div>'
+           f'<p>{html.escape(take["topic"])}<br>You recorded {spoken:.0f} of {take["mins"] * 60} seconds.</p><div class="grid">')
+    for number, (key, value, saw, do, drill) in enumerate(items):
+        tone = "#34d399" if value >= 75 else "#fbbf24" if value >= 50 else "#fb7185"
+        first = " · fix this first" if number == 0 and value < 75 else ""
+        out += (f'<div class="card"><h4>{key}{first}</h4><strong style="color:{tone}">{value}</strong>'
+                f'<div class="bar"><i style="width:{value}%;background:{tone}"></i></div>'
+                f'<p>{html.escape(saw)}</p><p><b>Next time:</b> {do}</p>'
+                + (f'<p><b>Practise:</b> {drill}</p>' if drill else "") + '</div>')
+    return out + ('<div class="card"><h4>Structure for your next talk</h4>'
+                  '<p>Give your view, then two reasons with one example each, then repeat your view.</p></div></div></div>')
 
 
 def load_history():
@@ -725,32 +760,15 @@ def analyse(take, progress=gr.Progress()):
         progress(0.85, desc="Writing your report")
         overall, scores = score(speech_stats, video_stats)
 
-        strengths = [
-            key for key, value in scores.items() if value >= 75
-        ] or ["You completed a recorded practice."]
-        weak_areas = [key for key, value in scores.items() if value < 75]
-        focus = weak_areas or [min(scores, key=scores.get)]
-
-        def lines(data):
-            return "\n".join(f"- {key}: {value}" for key, value in data.items())
-
+        items = coach(scores, speech_stats, video_stats)
         report = "\n".join([
             f"# Overall score: {overall}/100",
             f"**{take['topic']}** ({take['mins']}-minute challenge)",
-            "## Scores",
-            lines(scores),
-            "## Speech",
-            lines(speech_stats),
-            "## Video (approximate)",
-            lines(video_stats),
-            "## Strengths",
-            *[f"- {item}" for item in strengths],
-            "## To improve",
-            *[f"- {key}: {TIPS[key][0]}" for key in focus],
-            "## Practice exercises",
-            *[f"- {TIPS[key][1]}" for key in focus],
-            "## How scores work",
-            RULES,
+            "## Scores and improvement tips",
+            *[f"- {k}: {x}/100. {saw} {do} {drill}" for k, x, saw, do, drill in items],
+            "## Speech", *[f"- {k}: {x}" for k, x in speech_stats.items()],
+            "## Video (approximate)", *[f"- {k}: {x}" for k, x in video_stats.items()],
+            "## How scores work", RULES,
         ])
 
         name = take["name"]
@@ -786,14 +804,14 @@ def analyse(take, progress=gr.Progress()):
 
         progress(1.0, desc="Done")
         stats_markdown, rows = dashboard()
-        return report, transcript, pdf_path, stats_markdown, rows
+        return cards(overall, items, take, take["seconds"]), transcript, pdf_path, stats_markdown, rows
 
     except Exception as error:
         raise gr.Error(f"Analysis failed: {error}")
 
 
 with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
-    gr.Markdown("# 🎙️ SpeakUp AI\nSpin, speak, and see what to practise next.")
+    gr.HTML('<div class="head"><h1>🎙️ SpeakUp AI</h1>Spin a topic, speak, and get your next steps.</div>')
     take_state = gr.State()
 
     with gr.Tab("Practice"):
@@ -808,7 +826,7 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
         player = gr.Video(label="Saved recording (play or download)", interactive=False)
         retake = gr.Button("Retake recording")
         go = gr.Button("Analyse my speech", variant="primary")
-        report_output = gr.Markdown()
+        report_output = gr.HTML()
         transcript_output = gr.Textbox(label="Transcript", lines=8)
         pdf_output = gr.File(label="PDF report")
 
