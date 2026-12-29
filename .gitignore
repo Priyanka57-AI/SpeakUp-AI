@@ -1,0 +1,11 @@
+speakup-env/
+.venv/
+__pycache__/
+*.pyc
+.env
+.gradio/
+.ipynb_checkpoints/
+recordings/
+reports/
+transcripts/
+session_history/

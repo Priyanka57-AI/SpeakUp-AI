@@ -1,0 +1,7 @@
+gradio==5.50.0
+faster-whisper
+ctranslate2
+mediapipe
+opencv-python-headless
+reportlab
+numpy
