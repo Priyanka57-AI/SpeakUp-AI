@@ -6,23 +6,17 @@ import re
 import json
 import glob
 import html
-import wave
 import shutil
 import statistics
 import datetime
 import subprocess
 import tempfile
-import urllib.request
+from types import SimpleNamespace
 from collections import Counter
 
 import cv2
-import ctranslate2
 import gradio as gr
-import mediapipe as mp
-import numpy as np
-from faster_whisper import WhisperModel
-from mediapipe.tasks import python as mpt
-from mediapipe.tasks.python import vision
+import httpx
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
 
@@ -108,39 +102,7 @@ if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
 # ============================================================
 
 
-whisper = WhisperModel("tiny.en", device="cpu", compute_type="int8")
-GPU = False  # libcublas is missing, so Whisper runs on CPU
-
-# Keep the original Faster-Whisper method.
-# Do NOT overwrite WhisperModel.transcribe: doing so and then calling
-# WhisperModel.transcribe from inside the replacement causes recursion.
-_original_whisper_transcribe = WhisperModel.transcribe
-
-
-def transcribe_wav(audio, **options):
-    """
-    Compatibility helper for WAV files:
-    load 16 kHz mono 16-bit PCM WAV into float32 NumPy audio,
-    then call the original Faster-Whisper transcribe method.
-    """
-    if isinstance(audio, str):
-        with wave.open(audio, "rb") as wav_file:
-            channels = wav_file.getnchannels()
-            sample_width = wav_file.getsampwidth()
-            sample_rate = wav_file.getframerate()
-            frames = wav_file.readframes(wav_file.getnframes())
-
-        if sample_width != 2:
-            raise RuntimeError("Audio WAV must be 16-bit PCM.")
-        if sample_rate != 16000:
-            raise RuntimeError(f"Expected 16 kHz WAV audio, received {sample_rate} Hz.")
-
-        audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-
-        if channels > 1:
-            audio = audio.reshape(-1, channels).mean(axis=1)
-
-    return _original_whisper_transcribe(whisper, audio, **options)
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
 
 # ============================================================
@@ -188,29 +150,35 @@ def clamp(value):
     return int(round(max(0, min(100, value))))
 
 
-def speech(video, seconds):
+def transcribe(wav_path, seconds, progress=None):
+    """Return (words, text). Uses Groq hosted Whisper."""
+    prompt = "Um, uh, so, like, you know, actually..."
+    if not GROQ_API_KEY:
+        raise RuntimeError("Set GROQ_API_KEY in the server environment variables.")
+    with open(wav_path, "rb") as audio:
+        response = httpx.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            files={"file": ("speech.wav", audio, "audio/wav")},
+            data={
+                "model": "whisper-large-v3-turbo", "language": "en", "prompt": prompt,
+                "response_format": "verbose_json",
+                "timestamp_granularities[]": ["word", "segment"],
+            },
+            timeout=120,
+        )
+    if response.status_code != 200:
+        raise RuntimeError(f"Groq error {response.status_code}: {response.text[:300]}")
+    result = response.json()
+    words = [SimpleNamespace(word=w["word"], start=w["start"], end=w["end"], probability=None)
+             for w in result.get("words", [])]
+    return words, result.get("text", "").strip()
+
+
+def speech(video, seconds, progress=None):
     wav_path = os.path.join(tempfile.gettempdir(), "speakup_audio.wav")
-
-    # Extract audio in the exact format expected by transcribe_wav.
-    run([
-        "ffmpeg", "-y", "-i", video,
-        "-vn", "-ac", "1", "-ar", "16000",
-        "-c:a", "pcm_s16le", wav_path
-    ])
-
-    segments, _ = transcribe_wav(
-        wav_path,
-        language="en",
-        word_timestamps=True,
-        beam_size=1,
-        vad_filter=True,
-        condition_on_previous_text=False,
-        initial_prompt="Um, uh, so, like, you know, actually..."
-    )
-    segments = list(segments)
-
-    words = [word for segment in segments for word in (segment.words or [])]
-    text = " ".join(segment.text.strip() for segment in segments).strip()
+    run(["ffmpeg", "-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav_path])
+    words, text = transcribe(wav_path, seconds, progress)
 
     tokens = [
         token for token in (
@@ -243,10 +211,8 @@ def speech(video, seconds):
     )
 
     sentences = [sentence for sentence in re.split(r"[.!?]+", text) if sentence.strip()]
-    certainty = (
-        round(100 * statistics.mean(word.probability for word in words))
-        if words else 0
-    )
+    probabilities = [w.probability for w in words if w.probability is not None]
+    certainty = round(100 * statistics.mean(probabilities)) if probabilities else "not available"
 
     return text, {
         "Total words": n,
@@ -266,45 +232,15 @@ def speech(video, seconds):
     }
 
 
-# Load the local MediaPipe face detector model
-from pathlib import Path
-
-APP_DIR = Path(__file__).resolve().parent
-FACE_MODEL = str(APP_DIR / "face.tflite")
-
-FACE_URL = (
-    "https://storage.googleapis.com/mediapipe-models/face_detector/"
-    "blaze_face_short_range/float16/1/blaze_face_short_range.tflite"
-)
-
-
-def ensure_face_model():
-    """Download the face detector model if it is missing or incomplete."""
-    if os.path.isfile(FACE_MODEL) and os.path.getsize(FACE_MODEL) >= 1000:
-        return
-    print("Downloading face.tflite ...")
-    partial = FACE_MODEL + ".part"
-    urllib.request.urlretrieve(FACE_URL, partial)
-    if os.path.getsize(partial) < 1000:
-        raise RuntimeError("Downloaded face model is invalid. Run the app again.")
-    os.replace(partial, FACE_MODEL)
-
-
-ensure_face_model()
-
-
 def visual(video):
-    ensure_face_model()
-
-    detector = vision.FaceDetector.create_from_options(
-        vision.FaceDetectorOptions(
-            base_options=mpt.BaseOptions(model_asset_path=FACE_MODEL)
-        )
-    )
+    # OpenCV's built-in face detector uses far less memory than MediaPipe.
+    cv2.setNumThreads(1)
+    detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    if detector.empty():
+        raise RuntimeError("OpenCV face detector could not be loaded.")
 
     capture = cv2.VideoCapture(video)
     if not capture.isOpened():
-        detector.close()
         raise RuntimeError("OpenCV could not open the saved video.")
 
     fps = capture.get(cv2.CAP_PROP_FPS) or 30
@@ -328,25 +264,18 @@ def visual(video):
                     total += 1
                     height, width = frame.shape[:2]
 
-                    detections = detector.detect(
-                        mp.Image(
-                            image_format=mp.ImageFormat.SRGB,
-                            data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        )
-                    ).detections
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    faces = detector.detectMultiScale(gray, 1.1, 5, minSize=(60, 60))
 
-                    if detections:
-                        box = max(
-                            detections,
-                            key=lambda detection: detection.bounding_box.width
-                        ).bounding_box
+                    if len(faces):
+                        left, top, box_width, box_height = max(faces, key=lambda face: face[2])
 
-                        x = (box.origin_x + box.width / 2) / width
-                        y = (box.origin_y + box.height / 2) / height
+                        x = float(left + box_width / 2) / width
+                        y = float(top + box_height / 2) / height
 
                         seen += 1
                         gap = 0
-                        boxes.append((x, y, box.width / width))
+                        boxes.append((x, y, float(box_width) / width))
                         centred += 0.3 <= x <= 0.7 and 0.2 <= y <= 0.65
 
                         if previous:
@@ -361,7 +290,6 @@ def visual(video):
             i += 1
     finally:
         capture.release()
-        detector.close()
 
     if not total:
         raise RuntimeError("No video frames could be read.")
@@ -773,7 +701,7 @@ def analyse(take, progress=gr.Progress()):
         verify(take["video"])
 
         progress(0.10, desc="Transcribing speech")
-        transcript, speech_stats = speech(take["video"], take["seconds"])
+        transcript, speech_stats = speech(take["video"], take["seconds"], progress)
 
         progress(0.60, desc="Checking sampled video frames")
         video_stats = visual(take["video"])
@@ -891,8 +819,8 @@ with gr.Blocks(head=JS, css=CSS, title="SpeakUp AI") as app:
 
 if __name__ == "__main__":
     print("SpeakUp AI starting...")
-    print("Whisper device:", "GPU" if GPU else "CPU")
     print("Storage:", ROOT)
+    print("Transcription:", "Groq" if GROQ_API_KEY else "GROQ_API_KEY is missing")
     app.queue(default_concurrency_limit=1).launch(
         server_name="0.0.0.0",
         server_port=int(os.environ.get("PORT", 10000)),
